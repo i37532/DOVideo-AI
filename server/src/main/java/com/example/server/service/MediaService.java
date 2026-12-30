@@ -1,6 +1,8 @@
 package com.example.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.example.server.dto.AnalysisMode;
+import com.example.server.dto.SubmissionMetadata;
 import com.example.server.dto.VideoContext;
 import com.example.server.entity.MediaFile;
 import com.example.server.mapper.MediaFileMapper;
@@ -238,6 +240,15 @@ public class MediaService {
 
   public MediaFile requireOwnedMedia(Long mediaId, Long userId) {
     return checkOwner(mediaFileMapper.selectById(mediaId), userId);
+  }
+
+  public SubmissionMetadata requireOwnedSubmission(
+      Long mediaId, Long userId, String goal, AnalysisMode mode) {
+    var metadata =
+        mediaFileMapper.findSubmissionMetadata(
+            mediaId, AgentCheckpointService.goalCheckpoint(goal, mode, "result"));
+    checkOwner(metadata, userId);
+    return metadata;
   }
 
   public MediaFile requireOwnedMetadata(Long mediaId, Long userId) {

@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.example.server.dto.AnalysisMode;
+import com.example.server.dto.SubmissionMetadata;
 import com.example.server.entity.MediaFile;
 import com.example.server.mapper.MediaFileMapper;
 import com.example.server.utils.MinioUtils;
@@ -17,6 +19,24 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
 class MediaServiceTest {
+  @Test
+  void submissionEnforcesOwnershipAndMatchesTheModeSpecificResultKey() {
+    MediaFileMapper mapper = mock(MediaFileMapper.class);
+    MediaService service = new MediaService(mapper, null, null, null, null, null, null, null);
+    var metadata = new SubmissionMetadata();
+    metadata.setUserId(7L);
+    metadata.setResultPresent(true);
+    String key = AgentCheckpointService.goalCheckpoint("goal", AnalysisMode.LEARNING, "result");
+    when(mapper.findSubmissionMetadata(42L, key)).thenReturn(metadata);
+    assertSame(metadata, service.requireOwnedSubmission(42L, 7L, "goal", AnalysisMode.LEARNING));
+    assertThrows(
+        SecurityException.class,
+        () -> service.requireOwnedSubmission(42L, 8L, "goal", AnalysisMode.LEARNING));
+    assertThrows(
+        java.util.NoSuchElementException.class,
+        () -> service.requireOwnedSubmission(43L, 7L, "goal", AnalysisMode.LEARNING));
+  }
+
   @Test
   void metadataLookupExcludesLargeTextAndStillEnforcesOwnership() {
     MediaFileMapper mapper = mock(MediaFileMapper.class);

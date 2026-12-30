@@ -384,7 +384,7 @@ public class AgentCheckpointService {
     return "media:" + field;
   }
 
-  private String goalCheckpoint(String goal, AnalysisMode mode, String field) {
+  static String goalCheckpoint(String goal, AnalysisMode mode, String field) {
     return "goal:" + AnalysisTaskKeys.goalDigest(goal, mode) + ":" + field;
   }
 

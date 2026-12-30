@@ -104,8 +104,10 @@ public class AnalysisController {
       @RequestAttribute(AuthService.REQUEST_USER_ID) Long userId) {
     String normalizedGoal = normalizeText(goal, "分析目标");
     AnalysisMode analysisMode = AnalysisMode.fromRequest(mode);
-    MediaFile mediaFile = mediaService.requireOwnedMetadata(id, userId);
-    if (checkpointService.loadResult(id, normalizedGoal, analysisMode) != null) {
+    var mediaFile = mediaService.requireOwnedSubmission(id, userId, normalizedGoal, analysisMode);
+    // MySQL is authoritative. Validate a possible hit through the normal checkpoint reader.
+    if (mediaFile.isResultPresent()
+        && checkpointService.loadResult(id, normalizedGoal, analysisMode) != null) {
       // 已有可复用结果，是“已完成”而非“已受理”，用 200 与异步受理区分开。
       return ResponseEntity.ok(Result.ok());
     }

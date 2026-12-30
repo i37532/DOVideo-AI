@@ -20,6 +20,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.util.ConcurrentLruCache;
 
 @Service
 public class AnalysisDispatchService {
@@ -33,7 +34,9 @@ public class AnalysisDispatchService {
   private final MediaService mediaService;
   private final StringRedisTemplate redisTemplate;
   private final RocketMQTemplate rocketMQTemplate;
-  private final RedissonClient redissonClient;
+  // Only cache initialized handles. Redis still decides every permit, across all instances.
+  private final ConcurrentLruCache<String, RRateLimiter> limiters;
+  private static final String GLOBAL_KEY = "limit:ai:global";
   private final TaskEventService taskEventService;
   private final String analysisTopic;
 
@@ -49,7 +52,15 @@ public class AnalysisDispatchService {
     this.mediaService = mediaService;
     this.redisTemplate = redisTemplate;
     this.rocketMQTemplate = rocketMQTemplate;
-    this.redissonClient = redissonClient;
+    this.limiters =
+        new ConcurrentLruCache<>(
+            4096,
+            key -> {
+              RRateLimiter limiter = redissonClient.getRateLimiter(key);
+              int rate = GLOBAL_KEY.equals(key) ? GLOBAL_REQUESTS_PER_MINUTE : USER_REQUESTS_PER_MINUTE;
+              limiter.trySetRate(RateType.OVERALL, rate, 1, RateIntervalUnit.MINUTES);
+              return limiter;
+            });
     this.taskEventService = taskEventService;
     this.analysisTopic = analysisTopic;
   }
@@ -65,7 +76,7 @@ public class AnalysisDispatchService {
     Long mediaId = mediaFile.getId();
     String action =
         revision == null ? AnalysisTaskMsg.START_ANALYSIS : AnalysisTaskMsg.REVISE_ANALYSIS;
-    String contentHash = revision == null ? contentHash(mediaId) : "media-" + mediaId;
+    String contentHash = revision == null ? contentHash(mediaFile) : "media-" + mediaId;
     String goalDigest = AnalysisTaskKeys.goalDigest(goal, resolvedMode);
     String activeKey = AnalysisTaskKeys.active(AnalysisTaskKeys.mediaScope(mediaId), goalDigest);
     Boolean accepted =
@@ -141,18 +152,23 @@ public class AnalysisDispatchService {
   }
 
   private boolean tryAcquireQuota(Long userId) {
-    RRateLimiter userLimiter = redissonClient.getRateLimiter("limit:ai:user:" + userId);
-    userLimiter.trySetRate(RateType.OVERALL, USER_REQUESTS_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
-    if (!userLimiter.tryAcquire()) return false;
-
-    RRateLimiter globalLimiter = redissonClient.getRateLimiter("limit:ai:global");
-    globalLimiter.trySetRate(
-        RateType.OVERALL, GLOBAL_REQUESTS_PER_MINUTE, 1, RateIntervalUnit.MINUTES);
-    return globalLimiter.tryAcquire();
+    return acquirePermit("limit:ai:user:" + userId) && acquirePermit(GLOBAL_KEY);
   }
 
-  private String contentHash(Long mediaId) {
-    return AnalysisTaskKeys.normalizeContentHash(mediaId, mediaService.contentHash(mediaId));
+  private boolean acquirePermit(String key) {
+    try {
+      return limiters.get(key).tryAcquire();
+    } catch (RuntimeException failure) {
+      // Redis may have lost the configuration. Reinitialize on the next request only.
+      limiters.remove(key);
+      throw failure;
+    }
+  }
+
+  private String contentHash(MediaFile media) {
+    String hash = media.getContentHash();
+    if (hash == null || hash.isBlank()) hash = mediaService.contentHash(media.getId());
+    return AnalysisTaskKeys.normalizeContentHash(media.getId(), hash);
   }
 
   public enum SubmissionResult {

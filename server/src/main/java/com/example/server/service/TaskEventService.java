@@ -116,11 +116,13 @@ public class TaskEventService implements MessageListener {
 
   @Override
   public void onMessage(Message message, byte[] pattern) {
+    if (subscribers.isEmpty()) return;
     try {
       JsonNode payload = objectMapper.readTree(message.getBody());
+      String eventKey = payload.path("key").asText();
+      if (!subscribers.containsKey(eventKey)) return;
       publishLocal(
-          payload.path("key").asText(),
-          objectMapper.treeToValue(payload.path("event"), TaskEvent.class));
+          eventKey, objectMapper.treeToValue(payload.path("event"), TaskEvent.class));
     } catch (Exception e) {
       log.warn("task_event_redis_message_invalid", e);
     }

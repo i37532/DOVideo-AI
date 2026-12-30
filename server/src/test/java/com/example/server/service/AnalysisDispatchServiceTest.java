@@ -18,6 +18,45 @@ import org.springframework.data.redis.core.ValueOperations;
 
 class AnalysisDispatchServiceTest {
   @Test
+  void reuseHandlesButChargeEveryRequestAndKeepUsersSeparate() {
+    RedissonClient redis = mock(RedissonClient.class);
+    RRateLimiter first = mock(RRateLimiter.class);
+    RRateLimiter second = mock(RRateLimiter.class);
+    RRateLimiter global = mock(RRateLimiter.class);
+    when(redis.getRateLimiter("limit:ai:user:1")).thenReturn(first);
+    when(redis.getRateLimiter("limit:ai:user:2")).thenReturn(second);
+    when(redis.getRateLimiter("limit:ai:global")).thenReturn(global);
+    when(first.tryAcquire()).thenReturn(true, false);
+    when(second.tryAcquire()).thenReturn(true);
+    when(global.tryAcquire()).thenReturn(true, false);
+    AnalysisDispatchService service =
+        new AnalysisDispatchService(null, null, null, null, redis, null, "analysis");
+    service.requireAiQuota(1L);
+    assertThrows(com.example.server.exception.BusinessException.class, () -> service.requireAiQuota(1L));
+    assertThrows(com.example.server.exception.BusinessException.class, () -> service.requireAiQuota(2L));
+    verify(redis).getRateLimiter("limit:ai:user:1");
+    verify(redis).getRateLimiter("limit:ai:global");
+    verify(first, times(2)).tryAcquire();
+    verify(global, times(2)).tryAcquire();
+  }
+
+  @Test
+  void failedLimiterIsEvictedAndTheFailedRequestDoesNotPass() {
+    RedissonClient redis = mock(RedissonClient.class);
+    RRateLimiter broken = mock(RRateLimiter.class);
+    RRateLimiter healthy = mock(RRateLimiter.class);
+    when(redis.getRateLimiter("limit:ai:user:1")).thenReturn(broken, healthy);
+    when(redis.getRateLimiter("limit:ai:global")).thenReturn(healthy);
+    when(broken.tryAcquire()).thenThrow(new IllegalStateException("configuration lost"));
+    when(healthy.tryAcquire()).thenReturn(true);
+    AnalysisDispatchService service =
+        new AnalysisDispatchService(null, null, null, null, redis, null, "analysis");
+    assertThrows(com.example.server.exception.BusinessException.class, () -> service.requireAiQuota(1L));
+    service.requireAiQuota(1L);
+    verify(redis, times(2)).getRateLimiter("limit:ai:user:1");
+  }
+
+  @Test
   void evenImmediateConsumerCompletionCannotBeFollowedByAQueuedEvent() {
     Fixture fixture = fixture();
     java.util.List<TaskStage> stages = new java.util.ArrayList<>();
@@ -148,6 +187,7 @@ class AnalysisDispatchServiceTest {
     MediaFile first = new MediaFile();
     first.setId(7L);
     first.setUserId(1L);
+    first.setContentHash("a".repeat(32));
     MediaFile second = new MediaFile();
     second.setId(8L);
     second.setUserId(2L);
@@ -166,5 +206,7 @@ class AnalysisDispatchServiceTest {
     assertTrue(dispatch.isActive(7L, "goal"));
     assertTrue(dispatch.isActive(8L, "goal"));
     verify(mq, times(2)).convertAndSend(eq("analysis"), any(AnalysisTaskMsg.class));
+    verify(media, never()).contentHash(7L);
+    verify(media).contentHash(8L);
   }
 }
